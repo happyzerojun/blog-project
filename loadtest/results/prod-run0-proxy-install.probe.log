@@ -1,0 +1,4 @@
+▶ 시작 2026-11-04 18:01:04 → https://ownlog.java21.net, 15rps, 780s, 기록: /Users/nayoungjun/blog-project/loadtest/results/prod-run0-proxy-install.csv
+▶ 종료 2026-11-04 18:14:04
+총 10027건 / 실패 5건 / p95 0.533437s
+   5 502

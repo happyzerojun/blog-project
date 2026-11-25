@@ -1,0 +1,5 @@
+▶ 시작 2026-11-04 18:23:28 → https://ownlog.java21.net, 15rps, 540s, 기록: /Users/nayoungjun/blog-project/loadtest/results/prod-run2.csv
+▶ 종료 2026-11-04 18:32:32
+총 6895건 / 실패 557건 / p95 5.003436s
+ 147 conn(exit 7)
+ 410 timeout

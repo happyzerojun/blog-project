@@ -1,0 +1,36 @@
+<blockquote data-ke-style="style2"><p data-ke-size="size16"><strong>TL;DR</strong><br />락 하나를 모든 스레드가 공유하면 코어를 늘릴수록 처리량이 줄었습니다. 같은 카운터를 synchronized로 만들었더니 1코어 41.7M/s, 4코어 10.9M/s였고 LongAdder는 88.3M/s에서 303.6M/s로 올랐습니다.<br />재시도 폭주는 시뮬레이션으로 재 봤습니다. 서버가 이미 포기한 요청까지 처리하는 구조에서는 백오프나 지터만으로 복구되지 않았고, 만료된 요청을 서버가 버리는 구성만 1000명 전원이 8.5초에 끝났습니다.</p></blockquote>
+<p data-ke-size="size16">11월 중순에 Microsoft 365 장애가 있었고, Microsoft가 7월 업데이트에 들어간 결함을 원인으로 밝혔다는 보도가 이어졌습니다(The Register, BleepingComputer 등 기사 제목 기준). 사고 보고서의 세부 내용은 원문을 열어 보지 못했습니다. 그래서 이 글은 그 장애를 재현한 글이 아닙니다.</p>
+<p data-ke-size="size16">서비스 장애에서 자주 나오는 두 패턴, 락 경합과 재시도 폭주를 Java로 직접 재 본 기록입니다. 동시성 공부의 연장이기도 합니다.</p>
+<p data-ke-size="size14"><span style="color:#8a8a8a;">측정 환경: 4 vCPU 리눅스 컨테이너, Java 21.0.13. JMH 없이 직접 만든 반복문으로 쟀고, 설정마다 워밍업 0.5초 뒤 1초씩 3회 측정해 중앙값을 적었습니다. 코어 수는 taskset으로 제한했습니다.</span></p>
+<blockquote data-ke-style="style3"><p data-ke-size="size16"><b>목차</b></p><p data-ke-size="size16">1. 락 경합이 코어 수와 만나면</p><p data-ke-size="size16">2. 카운터 측정: synchronized, AtomicLong, LongAdder</p><p data-ke-size="size16">3. 재시도 폭주 시뮬레이션</p><p data-ke-size="size16">4. 결과를 읽을 때 주의할 점</p><p data-ke-size="size16">5. 내 프로젝트에 적용할 점검 항목</p></blockquote>
+<hr contenteditable="false" data-ke-type="horizontalRule" data-ke-style="style6" />
+<h2>1. 락 경합이 코어 수와 만나면</h2>
+<p data-ke-size="size16">락은 한 번에 한 스레드만 임계 영역에 들이는 장치입니다. 편의점 계산대가 한 개인 상황과 같습니다. 손님(스레드)이 늘면 줄이 길어집니다. 계산대를 늘리지 않은 채 점원(코어)만 늘려도 처리량은 그대로이고, 줄을 서고 깨우는 비용만 늘어납니다.</p>
+<p data-ke-size="size16">코어가 적은 테스트 장비에서는 스레드가 번갈아 실행되므로 경합이 거의 드러나지 않습니다. 코어가 많은 운영 장비에서 처음 터지는 이유가 이것입니다.</p>
+<h2>2. 카운터 측정</h2>
+<p data-ke-size="size16">여러 스레드가 카운터를 쉬지 않고 올립니다. 세 가지 구현을 비교했습니다.</p>
+<pre class="java" data-ke-language="java" data-ke-type="codeblock"><code>// 1) 락 하나를 공유
+synchronized (L) { sync++; }
+// 2) CAS 한 지점을 공유
+atomic.incrementAndGet();
+// 3) 스레드마다 셀을 나눠 가졌다가 합산
+adder.increment();</code></pre>
+<p data-ke-size="size16">스레드 수를 사용 가능한 코어 수와 같게 둔 결과입니다. 단위는 초당 백만 회입니다.</p>
+<table style="border-collapse: collapse; width: 100%;" border="1" data-ke-align="alignLeft" data-ke-style="style12"><thead><tr><th style="background-color: #2f3640; color: #ffffff;">코어 수(스레드 수)</th><th style="background-color: #2f3640; color: #ffffff;">synchronized</th><th style="background-color: #2f3640; color: #ffffff;">AtomicLong</th><th style="background-color: #2f3640; color: #ffffff;">LongAdder</th></tr></thead><tbody><tr><td>1</td><td>41.7</td><td>102.1</td><td>88.3</td></tr><tr><td>2</td><td>17.6</td><td>52.9</td><td>178.2</td></tr><tr><td>4</td><td>10.9</td><td>49.0</td><td>303.6</td></tr></tbody></table>
+<p data-ke-size="size14"><span style="color:#8a8a8a;">내 측정 결과. 스레드를 16개로 늘린 4코어 결과는 synchronized 13.6, AtomicLong 49.3, LongAdder 309.1이었습니다.</span></p>
+<p data-ke-size="size16">synchronized는 코어를 2배로 늘릴 때마다 느려졌고 4코어에서 1코어의 약 26% 수준이었습니다. AtomicLong은 1코어에서 가장 빨랐지만 코어가 늘면 절반 이하로 떨어진 뒤 거의 고정됐습니다. 같은 캐시 라인을 코어끼리 주고받기 때문입니다. LongAdder만 코어 수에 비례해 올랐습니다.</p>
+<p data-ke-size="size16">1코어 제한에서 스레드를 2개 이상 둔 경우 synchronized가 87.2M/s까지 나왔습니다. 한 코어 안에서는 락을 다투는 상대가 동시에 실행되지 않기 때문입니다. 이 숫자가 "락은 싸다"로 읽히기 쉬워서, 코어가 적은 장비의 테스트를 믿으면 안 되는 이유로 따로 적어 둡니다.</p>
+<h2>3. 재시도 폭주 시뮬레이션</h2>
+<p data-ke-size="size16">장애가 끝나고 서버가 돌아온 순간을 흉내 냈습니다. 모델은 단순합니다.</p>
+<ul data-ke-list-type="disc" style="list-style-type: disc;"><li>서버: 워커 8개, 요청당 20ms, 큐는 무제한. 처리 용량은 초당 400건</li><li>클라이언트: 1000명이 동시에 요청 1건씩, 응답 제한 300ms</li><li>타임아웃이 나도 서버는 이미 큐에 들어간 요청을 끝까지 처리함</li><li>30초 안에 전원이 성공하는지 확인</li></ul>
+<p data-ke-size="size16">처음 1000건이 몰리면 큐가 비는 데 2.5초가 걸리므로 대부분이 300ms 안에 응답을 못 받습니다. 이때 재시도 정책에 따라 결과가 갈렸습니다.</p>
+<table style="border-collapse: collapse; width: 100%;" border="1" data-ke-align="alignLeft" data-ke-style="style12"><thead><tr><th style="background-color: #2f3640; color: #ffffff;">재시도 정책</th><th style="background-color: #2f3640; color: #ffffff;">30초 안에 성공한 클라이언트</th><th style="background-color: #2f3640; color: #ffffff;">서버가 받은 요청</th><th style="background-color: #2f3640; color: #ffffff;">응답이 필요 없어진 요청</th></tr></thead><tbody><tr><td>즉시 재시도</td><td>112 / 1000 (2회: 112, 116)</td><td>88,912</td><td>11,823</td></tr><tr><td>지수 백오프(100ms부터 2배, 상한 5초)</td><td>448 / 1000 (2회: 448, 450)</td><td>8,656</td><td>8,208</td></tr><tr><td>백오프 + 지터</td><td>112 / 1000 (2회: 112, 112)</td><td>13,154</td><td>13,042</td></tr><tr><td>백오프 + 지터 + 서버가 만료 요청 버림</td><td>1000 / 1000, 8.5초</td><td>4,484</td><td>3,484 (실행 없이 폐기)</td></tr></tbody></table>
+<p data-ke-size="size14"><span style="color:#8a8a8a;">내 측정 결과, 같은 조건으로 2회 실행했습니다. "응답이 필요 없어진 요청"은 서버가 처리를 끝냈을 때 클라이언트의 제한 시간이 이미 지난 요청 수입니다. 마지막 행은 폐기한 수를 포함합니다.</span></p>
+<p data-ke-size="size16">즉시 재시도는 요청이 약 89,000건 쌓이는데도 100명 남짓만 성공했습니다. 폭주라고 부를 만한 모양입니다. 눈에 띄는 것은 지터를 붙인 쪽이 백오프만 쓴 쪽보다 나빴다는 점입니다. 이 모델에서 백오프만 쓰면 재시도가 몇 번의 파도로 몰려 그 사이에 큐가 비는 틈이 생겼습니다. 큐 길이를 기록하지 않아 원인을 확정하지는 못했습니다. 가설은 이렇습니다. 지터가 재시도를 고르게 펴서 그 틈이 사라졌고, 도착률이 처리 용량 근처에서 계속 유지돼 큐가 300ms 아래로 내려오지 못했다는 것입니다.</p>
+<p data-ke-size="size16">전원이 성공한 구성은 서버가 큐에서 꺼낸 요청의 제한 시간이 이미 지났으면 실행 없이 버리는 쪽 하나였습니다. 서버가 아무도 기다리지 않는 요청에 20ms씩 쓰는 일을 멈추자 용량이 실제 요청에 쓰였습니다.</p>
+<h2>4. 결과를 읽을 때 주의할 점</h2>
+<ul data-ke-list-type="disc" style="list-style-type: disc;"><li>카운터 측정은 임계 영역에 일이 전혀 없는 극단적인 경우입니다. 실제 서비스에서 락이 차지하는 비율은 이보다 낮아서 하락 폭도 작습니다. 방향만 가져가야 합니다.</li><li>시뮬레이션은 큐 무제한, 처리 시간 고정, 취소 없음이라는 가정 위에 있습니다. 백오프와 지터가 소용없다는 결론이 아니라 이 가정에서는 서버 쪽 낭비를 줄이는 것이 먼저였다는 결과입니다.</li><li>지터 구성의 결과는 파라미터(백오프 상한, 클라이언트 수, 응답 제한)에 민감할 것으로 보이지만, 값을 바꿔 다시 재지는 않았습니다.</li></ul>
+<h2>5. 내 프로젝트에 적용할 점검 항목</h2>
+<ul data-ke-list-type="disc" style="list-style-type: disc;"><li>전역 synchronized 블록, 공유 카운터, 단일 락을 잡는 캐시가 있는지 찾는다</li><li>집계용 카운터는 LongAdder로 바꿀 수 있는지 본다. 정확한 순간값이 필요하면 쓰지 않는다</li><li>부하 테스트는 운영과 같은 코어 수의 장비에서 한다</li><li>클라이언트 재시도에 백오프와 지터를 넣는다</li><li>서버는 요청에 데드라인을 받아 만료된 요청을 시작하지 않는다</li><li>큐는 길이를 제한하고, 넘치면 빠르게 거절한다</li></ul>
+<h2>마치며</h2>
+<p data-ke-size="size16">락 경합은 코어가 적을 때 보이지 않고, 재시도 폭주는 서버가 회복하는 순간에 시작됩니다. 두 경우 모두 평소 테스트로는 드러나지 않았습니다. 이번에 얻은 것은 코어 수를 바꿔 가며 재는 방법과, 폭주를 막는 변수가 클라이언트 정책보다 서버의 낭비 제거였다는 한 번의 시뮬레이션 결과입니다.</p>

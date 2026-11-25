@@ -1,0 +1,147 @@
+<blockquote data-ke-style="style2">
+<p data-ke-size="size16"><strong>TL;DR</strong><br />
+소프트 삭제는 deleted_at만 찍고 끝내는 게 아니다. 개인정보 컬럼은 비우고 통계에 필요한 값만 남긴다.<br />
+응답 마스킹은 서버에서 한다. 프론트에서 가리면 네트워크 응답에 원문이 그대로 남는다.<br />
+탈퇴 처리는 한 트랜잭션으로 묶고, 외부 파일 삭제는 커밋 뒤로 미룬다.</p>
+</blockquote>
+<p data-ke-size="size16">스터디에서 "개인정보 보호 4가지 개념"을 발표했습니다. 예전에 AI로 만든 블로그 프로젝트(BlogCabin)를 다시 열어 로그인 실패 문구, 로그, 응답 마스킹, 회원 탈퇴 처리를 점검했고, 그 결과를 발표했습니다. 발표 뒤 교수님께 소프트 삭제 설명을 정정받았는데, 이 글은 그 정정을 중심으로 정리한 기록입니다.</p>
+<p data-ke-size="size14"><span style="color:#8a8a8a;">아래 Java 코드는 구조 설명을 위한 단순화 예시입니다(Spring Boot 3.x, Hibernate 6 기준). 실제 프로젝트 코드는 TypeScript였습니다.</span></p>
+<blockquote data-ke-style="style3"><p data-ke-size="size16"><b>목차</b></p><p data-ke-size="size16">1. 소프트 삭제는 deleted_at이 아니다</p><p data-ke-size="size16">2. 세 가지 방식, 언제 무엇을 쓰나</p><p data-ke-size="size16">3. 탈퇴는 한 트랜잭션으로</p><p data-ke-size="size16">4. 응답 마스킹은 서버에서</p><p data-ke-size="size16">5. 로그인 실패 문구와 로그</p><p data-ke-size="size16">체크리스트</p><p data-ke-size="size16">마치며</p></blockquote>
+<hr contenteditable="false" data-ke-type="horizontalRule" data-ke-style="style6" />
+<h2>1. 소프트 삭제는 deleted_at이 아니다</h2>
+<h3>발표에서 쓴 설명</h3>
+<p data-ke-size="size16">슬라이드에는 탈퇴 처리 방식 세 가지를 이렇게 적었습니다.</p>
+<table style="border-collapse: collapse; width: 100%;" border="1" data-ke-style="style12">
+<thead><tr><th style="background-color: #2f3640; color: #ffffff;">방식</th><th style="background-color: #2f3640; color: #ffffff;">슬라이드 설명</th></tr></thead>
+<tbody>
+<tr><td>하드 삭제</td><td>행 자체를 DB에서 지운다</td></tr>
+<tr><td>소프트 삭제</td><td>deleted_at만 표시한다. 개인정보가 남으므로 그 자체로는 파기가 아니다</td></tr>
+<tr><td>익명화</td><td>게시글은 남기고 작성자를 "탈퇴한 회원"으로 바꿔 연결을 끊는다</td></tr>
+</tbody></table>
+<p data-ke-size="size16">소프트 삭제 칸은 AI가 써 준 문장을 거의 그대로 옮긴 것이었습니다.</p>
+<h3>교수님 정정</h3>
+<p data-ke-size="size16">실무에서 소프트 삭제를 한다고 하면 삭제 일자만 남기는 게 아니라, <strong>같은 행의 개인정보 컬럼을 null로 바꾸거나 초기화한다</strong>고 하셨습니다. 하드 삭제처럼 DELETE를 쓰지 않았을 뿐, UPDATE로 개인정보는 지운다는 뜻입니다.</p>
+<p data-ke-size="size16">예로 든 건 쇼핑몰 주문이었습니다. 회원이 탈퇴하면 주문 기록에서 이름, 배송지, 연락처는 지우고 수량과 결제 금액만 남깁니다. 이 값만으로는 누가 무엇을 샀는지 알 수 없지만, 월 매출이나 상품별 판매량 같은 통계는 그대로 냅니다. 데이터를 유지해야 할 이유가 있을 때 쓰는 전략이 소프트 삭제입니다.</p>
+<h3>다시 정리하면</h3>
+<p data-ke-size="size16">슬라이드 문장이 완전히 틀린 건 아닙니다. deleted_at만 찍고 끝낸 소프트 삭제는 실제로 파기가 아닙니다. 문제는 소프트 삭제를 그 모습으로만 소개해서, "소프트 삭제 = 개인정보가 남는 방식"으로 읽히게 만든 점이었습니다. 지금은 이렇게 고쳐 씁니다.</p>
+<blockquote data-ke-style="style2"><p data-ke-size="size16">소프트 삭제: 행은 남기고 deleted_at을 찍되, 개인정보 컬럼은 비운다. 통계와 정합성에 필요한 값만 남긴다.</p></blockquote>
+<pre class="java" data-ke-language="java" data-ke-type="codeblock"><code>@Modifying(clearAutomatically = true)
+@Query(&quot;&quot;&quot;
+    update Order o
+       set o.receiverName = null, o.receiverPhone = null, o.address = null,
+           o.member = null, o.deletedAt = CURRENT_TIMESTAMP
+     where o.member.id = :memberId
+    &quot;&quot;&quot;) // quantity, totalPrice, orderedAt은 남긴다
+int scrubPersonalInfo(@Param(&quot;memberId&quot;) Long memberId);
+</code></pre>
+<h3>주의: 법정 보관 기간과 부딪히는 경우</h3>
+<p data-ke-size="size16">발표 슬라이드에도 넣었듯이 전자상거래법은 계약, 결제 기록을 5년 보관하라고 요구합니다. 이 대상에 이름이나 배송지가 포함된다면 탈퇴 즉시 null로 지우지 말고, 별도 테이블로 분리 보관했다가 기간이 끝나면 파기해야 합니다. 어떤 필드가 보관 대상인지는 서비스마다 다릅니다.</p>
+<hr contenteditable="false" data-ke-type="horizontalRule" data-ke-style="style6" />
+<h2>2. 세 가지 방식, 언제 무엇을 쓰나</h2>
+<table style="border-collapse: collapse; width: 100%;" border="1" data-ke-style="style12">
+<thead><tr><th style="background-color: #2f3640; color: #ffffff;"></th><th style="background-color: #2f3640; color: #ffffff;">하드 삭제</th><th style="background-color: #2f3640; color: #ffffff;">소프트 삭제</th><th style="background-color: #2f3640; color: #ffffff;">익명화</th></tr></thead>
+<tbody>
+<tr><td>동작</td><td>DELETE</td><td>개인정보 컬럼 null + deleted_at</td><td>작성자 연결만 끊기</td></tr>
+<tr><td>남는 것</td><td>없음</td><td>수량, 금액, 날짜</td><td>글, 댓글, 집계 수치</td></tr>
+<tr><td>쓰는 곳</td><td>로그인 정보, 프로필, 내 글</td><td>주문, 결제</td><td>남의 답글이 달린 댓글, 방문 수</td></tr>
+<tr><td>잘못 쓰면</td><td>남의 답글까지 연쇄 삭제</td><td>deleted_at만 찍으면 파기 아님</td><td>본문에 실명이 있으면 익명화가 안 됨</td></tr>
+</tbody></table>
+<p data-ke-size="size16">익명화가 필요한 이유도 교수님이 짚어 주셨습니다. 커뮤니티에 남긴 비판 글을 탈퇴하면서 모두 지우게 두면 대화 흐름이 끊깁니다. 이럴 땐 글은 남기고 작성자 정보만 지웁니다.</p>
+<p data-ke-size="size16">DB만 지워서 끝나지도 않습니다. 백업, 로그, 캐시, 검색 인덱스, 외부 서비스(결제사, 메일 발송)에도 개인정보가 남습니다. 제 프로젝트도 배포 후 백업에서 지워지는 주기는 아직 정하지 못했습니다.</p>
+<p data-ke-size="size16">교수님은 현실에서는 탈퇴한 회원 정보를 "나중에 쓸지도 모르니까" 오래 남겨 두는 경우가 많고, 그러다 상담원이 탈퇴 고객의 정보를 말해 버리는 사고도 겪어 보셨다고 했습니다. 보안 앞에서는 지울 건 과감하게 지워야 한다는 말이 가장 기억에 남았습니다.</p>
+<hr contenteditable="false" data-ke-type="horizontalRule" data-ke-style="style6" />
+<h2>3. 탈퇴는 한 트랜잭션으로</h2>
+<h3>문제</h3>
+<p data-ke-size="size16">탈퇴는 댓글 익명화, 주문 정리, 방문 기록 정리, 회원 삭제처럼 여러 번 쓰는 작업입니다. 중간에 실패하면 댓글만 익명화되고 회원은 남는 "반쯤 지워진 회원"이 생깁니다.</p>
+<h3>해결</h3>
+<p data-ke-size="size16">제 프로젝트는 TypeScript였지만, 교수님 말씀대로 언어와 상관없이 핵심은 <strong>하나의 트랜잭션으로 묶는 것</strong>입니다. Spring으로 옮기면 이런 모양입니다.</p>
+<pre class="java" data-ke-language="java" data-ke-type="codeblock"><code>@Transactional
+public void withdraw(Long memberId, String rawPassword) {
+    Member member = memberRepository.findByIdForUpdate(memberId) // 행 잠금
+            .orElseThrow(MemberNotFoundException::new);
+    if (!passwordEncoder.matches(rawPassword, member.getPasswordHash())) {
+        throw new InvalidCredentialException(); // RuntimeException
+    }
+    List&lt;String&gt; fileKeys = attachmentRepository.findKeysByMemberId(memberId);
+
+    commentRepository.anonymizeRepliedComments(memberId, &quot;삭제된 댓글이에요&quot;); // 익명화
+    orderRepository.scrubPersonalInfo(memberId);                            // 소프트 삭제
+    memberRepository.deleteByIdDirect(memberId);                            // 하드 삭제(CASCADE)
+
+    events.publishEvent(new MemberWithdrawnEvent(memberId, fileKeys));      // 파일은 커밋 뒤
+}
+
+@TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT)
+public void deleteFiles(MemberWithdrawnEvent e) {
+    e.fileKeys().forEach(storage::deleteWithRetry);
+}
+</code></pre>
+<h3>함정</h3>
+<ul>
+<li>체크 예외는 기본적으로 롤백되지 않습니다. 도메인 예외를 RuntimeException으로 만들거나 rollbackFor를 지정합니다.</li>
+<li>같은 클래스 안에서 this.withdraw()로 부르면 프록시를 거치지 않아 @Transactional이 적용되지 않습니다.</li>
+<li>파일 삭제를 트랜잭션 안에 두면 파일은 지워졌는데 DB는 롤백되는 역전이 생깁니다. 그래서 커밋 뒤에 지우고, 실패하면 재시도합니다.</li>
+<li>@Modifying 벌크 쿼리는 영속성 컨텍스트를 거치지 않으므로 clearAutomatically를 켭니다.</li>
+</ul>
+<h3>동시성, 인덱스, 트래픽</h3>
+<table style="border-collapse: collapse; width: 100%;" border="1" data-ke-style="style12">
+<thead><tr><th style="background-color: #2f3640; color: #ffffff;">항목</th><th style="background-color: #2f3640; color: #ffffff;">내용</th></tr></thead>
+<tbody>
+<tr><td>동시성</td><td>탈퇴 도중 같은 회원이 댓글을 쓰면 익명화 뒤에 댓글이 생깁니다. 회원 행을 먼저 PESSIMISTIC_WRITE로 잠가 막습니다</td></tr>
+<tr><td>인덱스</td><td>PostgreSQL은 FK 컬럼에 인덱스를 자동으로 만들지 않습니다. comments.author_id에 인덱스가 없으면 CASCADE 삭제가 자식 테이블 전체를 훑습니다</td></tr>
+<tr><td>트래픽</td><td>글이 수만 개인 회원이 탈퇴하면 한 트랜잭션이 많은 행을 오래 잠급니다. 상태를 "탈퇴 처리 중"으로 바꾸고 배치로 나눠 처리하는 방법을 검토합니다</td></tr>
+</tbody></table>
+<hr contenteditable="false" data-ke-type="horizontalRule" data-ke-style="style6" />
+<h2>4. 응답 마스킹은 서버에서</h2>
+<h3>문제</h3>
+<p data-ke-size="size16">전화번호를 010-****-5678로 보여 주려고 프론트에서 가리는 코드를 넣기 쉽습니다. AI에게 시켜도 금방 만들어 줍니다.</p>
+<h3>원인</h3>
+<p data-ke-size="size16">교수님 설명대로 프론트 마스킹은 서버가 원문을 보낸 뒤에 화면만 바꾸는 것입니다. 브라우저 개발자 도구의 Network 탭을 열면 응답 JSON에 원문이 그대로 있습니다. 개인정보는 이미 다 나간 상태에서 눈만 가리는 셈입니다.</p>
+<h3>해결</h3>
+<p data-ke-size="size16">서버가 응답 DTO에 마스킹한 값을 담아 보냅니다. 엔티티를 그대로 반환하면 비밀번호 해시 같은 필드까지 함께 나가므로 DTO는 꼭 따로 만듭니다.</p>
+<pre class="java" data-ke-language="java" data-ke-type="codeblock"><code>public record MemberResponse(Long id, String nickname, String email) {
+    public static MemberResponse from(Member m) {
+        return new MemberResponse(m.getId(), m.getNickname(), Masking.email(m.getEmail()));
+    }
+}
+</code></pre>
+<hr contenteditable="false" data-ke-type="horizontalRule" data-ke-style="style6" />
+<h2>5. 로그인 실패 문구와 로그</h2>
+<h3>로그인 실패 문구 통일</h3>
+<p data-ke-size="size16">발표한 프로젝트는 없는 아이디, 틀린 비밀번호, 탈퇴한 아이디 모두 "아이디 또는 비밀번호가 맞지 않아요"를 보여 주고, 같은 아이디로 5번 틀리면 5분 동안 잠급니다. 교수님은 이게 개발자가 귀찮아서 대충 쓴 문구가 아니라고 강조하셨습니다. "존재하지 않는 아이디입니다"라고 알려 주면 그 아이디가 있는지 없는지를 공격자에게 알려 주는 셈입니다.</p>
+<p data-ke-size="size16">함께 생각해 볼 부분도 정리해 둡니다.</p>
+<ul>
+<li>계정 잠금은 남의 아이디로 일부러 틀려서 정상 사용자를 잠그는 공격에 악용됩니다. IP 기준 속도 제한을 함께 둡니다.</li>
+<li>없는 아이디는 비밀번호 해시 비교를 건너뛰어 응답이 더 빠릅니다. 이 시간 차로도 아이디 존재 여부가 드러나므로, 없는 아이디도 더미 해시와 한 번 비교합니다.</li>
+<li>실패 횟수를 읽고 더하고 쓰면 동시 요청에서 횟수가 빠집니다. <code>update ... set fail_count = fail_count + 1</code>처럼 DB에서 한 번에 올립니다.</li>
+</ul>
+<h3>로그 보안 정책</h3>
+<p data-ke-size="size16">발표에서 확인한 건 요청 본문을 통째로 찍는 곳이 없어서 비밀번호 원문이 로그에 남지 않는다는 점이었습니다. 다만 로거에서 민감한 필드를 자동으로 가리는 설정은 아직 없습니다.</p>
+<p data-ke-size="size16">교수님은 여기서 AI 이야기를 하셨습니다. Claude가 디버깅하다 막히면 "로그를 출력해서 붙여 넣어 주세요"라고 하는데, 로그 정책이 없으면 주민등록번호나 비밀번호 해시를 아무렇지 않게 찍게 만든다는 것입니다. 로그를 며칠마다 지워도 그 사이 서버가 뚫리면 평문 로그는 그대로 유출됩니다. 결제 기록을 남긴다고 카드번호와 유효기간을 로그에 찍었다가 사고가 나는 경우도 예로 드셨습니다.</p>
+<p data-ke-size="size16">정리한 원칙은 세 단계입니다.</p>
+<ol>
+<li>민감한 값은 처음부터 로그에 남기지 않는다.</li>
+<li>꼭 봐야 하면 잠깐 로그 레벨을 올리고, 민감한 필드는 마스킹하거나 빼고 본다.</li>
+<li>엔티티와 요청 객체의 toString에서 민감한 필드를 제외해 실수로 찍혀도 안전하게 만든다.</li>
+</ol>
+<pre class="java" data-ke-language="java" data-ke-type="codeblock"><code>public record LoginRequest(String username, String password) {
+    @Override public String toString() { // record 기본 toString은 모든 필드를 출력한다
+        return &quot;LoginRequest[username=&quot; + Masking.name(username) + &quot;, password=***]&quot;;
+    }
+}
+</code></pre>
+<hr contenteditable="false" data-ke-type="horizontalRule" data-ke-style="style6" />
+<h2>체크리스트</h2>
+<blockquote data-ke-style="style3"><ul>
+<li>☐ 컨트롤러가 엔티티를 그대로 반환하는 곳이 없다</li>
+<li>☐ 다른 사람에게 보이는 응답의 이메일, 전화번호는 서버에서 마스킹한다</li>
+<li>☐ log에 요청 객체나 엔티티를 통째로 찍는 곳이 없다</li>
+<li>☐ 로그인 실패 문구가 이유와 상관없이 같다</li>
+<li>☐ 탈퇴 처리가 한 트랜잭션이고, 외부 파일 삭제는 커밋 뒤에 한다</li>
+<li>☐ 소프트 삭제 시 개인정보 컬럼을 비운다</li>
+<li>☐ FK 컬럼에 인덱스가 있다</li>
+<li>☐ 백업, 로그, 캐시의 삭제 주기가 정해져 있다</li>
+</ul></blockquote>
+<hr contenteditable="false" data-ke-type="horizontalRule" data-ke-style="style6" />
+<h2>마치며</h2>
+<p data-ke-size="size16">AI가 써 준 설명을 검토 없이 슬라이드에 옮겼다가 바로 정정을 받았습니다. 교수님 말씀처럼 AI는 이런 보안 항목을 먼저 말해 주지 않을 때가 많고, 물어봐도 놓치기도 합니다. 모든 기술을 당장 구현하지는 못해도, 적어도 AI와 이 주제로 대화할 수 있을 만큼은 알고 있어야 한다는 걸 느꼈습니다. 다음 글에서는 이 체크리스트로 지금 진행 중인 Spring 프로젝트를 점검한 결과를 정리하겠습니다.</p>

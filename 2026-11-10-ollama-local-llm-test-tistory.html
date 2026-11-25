@@ -1,0 +1,120 @@
+<blockquote data-ke-style="style2"><p data-ke-size="size16"><strong>TL;DR</strong><br />Ollama는 모델이 아니라 공개 모델을 내 컴퓨터에서 돌려 주는 실행기입니다. Gemini, Claude, GPT는 가중치가 공개되지 않아 Ollama로 돌릴 수 없습니다.<br />모델이 바뀌면 같은 프롬프트라도 결과가 바뀝니다. 그래서 로컬 모델로는 연결, 재시도, 토큰 집계 같은 배관만 검증합니다.<br />답변 품질은 운영에 쓸 모델로 평가셋을 돌려서 따로 봅니다.</p></blockquote>
+<p data-ke-size="size16">Ollama를 처음 공부하면서 "개발할 때는 Ollama, 운영에서는 Claude로 설정만 바꾸면 된다"는 설명을 들었습니다. 듣자마자 의문이 들었습니다. 모델이 바뀌면 결과도 바뀌는 거 아닌가. 프롬프트를 잘 써 두면 상관없는 건가.</p>
+<p data-ke-size="size16">결론부터 말하면 결과는 바뀌고, 프롬프트로 그 차이를 없앨 수는 없습니다. 이 글은 그 의문에서 출발해 로컬 모델을 어디까지 믿고 어디서부터 믿지 않을지 정리한 기록입니다.</p>
+<p data-ke-size="size14"><span style="color:#8a8a8a;">아래 코드는 구조 설명을 위한 단순화 예시입니다(Spring Boot 4.1.2, Java 21). 이전 글 「Spring Boot LLM 게이트웨이」 예제의 LlmClient 인터페이스에 구현체를 하나 더 붙이는 방식으로 썼습니다. 이 글에는 직접 측정한 수치가 없습니다.</span></p>
+<blockquote data-ke-style="style3"><p data-ke-size="size16"><b>목차</b></p><p data-ke-size="size16">1. Ollama는 모델이 아니라 실행기다</p><p data-ke-size="size16">2. 모델이 바뀌면 결과가 바뀌는 이유</p><p data-ke-size="size16">3. 배관 테스트와 품질 테스트를 나눈다</p><p data-ke-size="size16">4. Spring Boot에 Ollama 구현체 붙이기</p><p data-ke-size="size16">5. 품질은 운영 모델 평가셋으로 본다</p><p data-ke-size="size16">6. 동시성, 트랜잭션, 인덱스, 병목</p><p data-ke-size="size16">7. 체크리스트</p></blockquote>
+<hr contenteditable="false" data-ke-type="horizontalRule" data-ke-style="style6" />
+<h2>1. Ollama는 모델이 아니라 실행기다</h2>
+<p data-ke-size="size16">처음에는 Ollama를 "Gemini 같은 AI를 로컬에서 돌리는 장치"로 이해했습니다. 반은 맞고 반은 틀렸습니다. Ollama는 게임기이고, 모델은 게임 CD입니다. 게임기에는 공개된 CD만 넣을 수 있습니다.</p>
+<table style="border-collapse: collapse; width: 100%;" border="1" data-ke-align="alignLeft" data-ke-style="style12"><thead><tr><th style="background-color: #2f3640; color: #ffffff;">구분</th><th style="background-color: #2f3640; color: #ffffff;">예시</th><th style="background-color: #2f3640; color: #ffffff;">Ollama로 실행</th></tr></thead><tbody><tr><td>가중치 비공개 모델</td><td>Gemini, Claude, GPT</td><td>불가. 공급사 API로만 호출</td></tr><tr><td>가중치 공개 모델</td><td>Llama(Meta), Gemma(Google), Qwen(Alibaba), DeepSeek</td><td>가능</td></tr></tbody></table>
+<p data-ke-size="size16">Gemma는 Google이 공개한 모델이라 Ollama로 돌아갑니다. Gemini와 이름이 비슷하지만 다른 모델이고, 크기도 훨씬 작습니다.</p>
+<p data-ke-size="size16">Ollama가 푸는 문제는 설치와 실행입니다. 원래는 모델 파일, 양자화, GPU 설정, 서버 코드를 따로 맞춰야 했습니다. Ollama는 이걸 명령 한 줄로 줄이고 <code>localhost:11434</code>에 HTTP API를 띄웁니다.</p>
+<pre class="bash" data-ke-language="bash" data-ke-type="codeblock"><code>ollama pull gemma3
+ollama run gemma3          # 터미널에서 바로 대화
+
+curl http://localhost:11434/api/chat -d '{
+  "model": "gemma3",
+  "messages": [{"role": "user", "content": "트랜잭션 격리 수준을 한 줄로"}],
+  "stream": false
+}'</code></pre>
+<table style="border-collapse: collapse; width: 100%;" border="1" data-ke-align="alignLeft" data-ke-style="style12"><thead><tr><th style="background-color: #2f3640; color: #ffffff;">선택지</th><th style="background-color: #2f3640; color: #ffffff;">장점</th><th style="background-color: #2f3640; color: #ffffff;">대가</th></tr></thead><tbody><tr><td>Ollama(내 PC)</td><td>호출 비용 0원, 데이터가 밖으로 나가지 않음, 오프라인 동작</td><td>노트북에서는 작은 모델만 현실적, 품질이 낮음, 동시 요청에 약함</td></tr><tr><td>클라우드 API</td><td>품질이 가장 높음, 운영 서빙에 맞음</td><td>토큰당 과금, 데이터가 외부로 나감</td></tr><tr><td>vLLM 같은 자체 서빙</td><td>동시 처리량이 높음</td><td>GPU 서버 비용과 운영 부담</td></tr></tbody></table>
+<p data-ke-size="size16">클라우드 API만 쓰면 테스트를 돌릴 때마다 돈이 나갑니다. 개인정보나 사내 코드가 섞인 데이터를 외부로 보내기 어려운 경우도 있습니다. 로컬 실행기가 필요한 이유가 여기 있습니다.</p>
+<hr contenteditable="false" data-ke-type="horizontalRule" data-ke-style="style6" />
+<h2>2. 모델이 바뀌면 결과가 바뀌는 이유</h2>
+<p data-ke-size="size16">같은 프롬프트를 넣어도 모델마다 답이 다릅니다. 이유는 세 가지입니다.</p>
+<p data-ke-size="size16">첫째, 학습 데이터와 크기가 다릅니다. 작은 모델은 지시를 빠뜨리거나 사실을 틀리는 일이 더 잦습니다.</p>
+<p data-ke-size="size16">둘째, 프롬프트는 모델에 맞춰 다듬어집니다. Claude에서 잘 듣던 지시가 Gemma에서는 무시되기도 하고, 반대도 있습니다.</p>
+<p data-ke-size="size16">셋째, 같은 모델이어도 temperature가 0보다 크면 매번 결과가 달라집니다.</p>
+<p data-ke-size="size16">백엔드 입장에서 가장 아픈 건 출력 형식입니다. "JSON으로만 답해"라고 해도 작은 모델은 앞에 설명 문장을 붙이거나 괄호를 빠뜨립니다. 로컬에서 파싱이 잘 되던 코드가 모델을 바꾸면 깨지고, 반대로 로컬에서 깨지던 코드가 운영에서는 멀쩡할 수도 있습니다. 어느 쪽이든 로컬 결과로는 운영 품질을 판단하지 못합니다.</p>
+<hr contenteditable="false" data-ke-type="horizontalRule" data-ke-style="style6" />
+<h2>3. 배관 테스트와 품질 테스트를 나눈다</h2>
+<p data-ke-size="size16">그래서 검증 대상을 둘로 나눴습니다. 물이 새지 않는지 보는 배관 테스트와, 물맛을 보는 품질 테스트입니다.</p>
+<table style="border-collapse: collapse; width: 100%;" border="1" data-ke-align="alignLeft" data-ke-style="style12"><thead><tr><th style="background-color: #2f3640; color: #ffffff;">로컬 모델로 검증해도 되는 것</th><th style="background-color: #2f3640; color: #ffffff;">운영 모델로 따로 검증할 것</th></tr></thead><tbody><tr><td>HTTP 연결, 타임아웃, 재시도</td><td>답변 정확도</td></tr><tr><td>스트리밍, 에러 응답 처리</td><td>프롬프트 수정 효과</td></tr><tr><td>토큰 집계, 레이트 리밋, 비용 계산 로직</td><td>JSON 형식을 지키는 비율</td></tr><tr><td>폴백 라우팅(한 모델 실패 시 다른 모델)</td><td>응답 길이, 거절 비율</td></tr></tbody></table>
+<p data-ke-size="size16">게이트웨이 예제에 <code>FakeLlmClient</code>를 둔 것도 같은 생각이었습니다. 가짜 응답으로 흐름을 확인했지, 품질을 확인한 게 아닙니다. Ollama는 이 가짜보다 한 단계 진짜에 가깝습니다. 실제 네트워크 호출, 실제 지연, 실제로 깨지는 응답을 만들어 줍니다.</p>
+<hr contenteditable="false" data-ke-type="horizontalRule" data-ke-style="style6" />
+<h2>4. Spring Boot에 Ollama 구현체 붙이기</h2>
+<p data-ke-size="size16">게이트웨이 예제에는 업스트림을 추상화한 인터페이스가 있습니다.</p>
+<pre class="java" data-ke-language="java" data-ke-type="codeblock"><code>public interface LlmClient {
+    LlmResponse call(LlmRequest request);
+}</code></pre>
+<p data-ke-size="size16">여기에 Ollama 구현체를 하나 더 둡니다. <code>gateway.upstream=ollama</code>일 때만 빈으로 뜨게 해서, 설정 한 줄로 fake, ollama, anthropic 중 하나를 고릅니다.</p>
+<pre class="java" data-ke-language="java" data-ke-type="codeblock"><code>@Component
+@ConditionalOnProperty(name = &quot;gateway.upstream&quot;, havingValue = &quot;ollama&quot;)
+public class OllamaLlmClient implements LlmClient {
+
+    private final RestClient restClient = RestClient.builder()
+            .baseUrl(&quot;http://localhost:11434&quot;)
+            .build();
+
+    @Override
+    public LlmResponse call(LlmRequest request) {
+        List&lt;Map&lt;String, String&gt;&gt; messages = new ArrayList&lt;&gt;();
+        if (request.system() != null) {
+            messages.add(Map.of(&quot;role&quot;, &quot;system&quot;, &quot;content&quot;, request.system()));
+        }
+        request.messages().forEach(m -&gt;
+                messages.add(Map.of(&quot;role&quot;, m.role(), &quot;content&quot;, m.content())));
+
+        OllamaChatResponse res = restClient.post()
+                .uri(&quot;/api/chat&quot;)
+                .body(Map.of(
+                        &quot;model&quot;, request.model(),
+                        &quot;messages&quot;, messages,
+                        &quot;stream&quot;, false,
+                        &quot;options&quot;, Map.of(&quot;num_predict&quot;, request.maxTokens())))
+                .retrieve()
+                .body(OllamaChatResponse.class);
+
+        // Ollama는 프롬프트 캐시 토큰을 따로 주지 않으므로 0으로 둔다
+        return new LlmResponse(res.message().content(),
+                res.promptEvalCount(), res.evalCount(), 0, 0, res.doneReason());
+    }
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    record OllamaChatResponse(Message message,
+                              @JsonProperty(&quot;prompt_eval_count&quot;) long promptEvalCount,
+                              @JsonProperty(&quot;eval_count&quot;) long evalCount,
+                              @JsonProperty(&quot;done_reason&quot;) String doneReason) {
+        @JsonIgnoreProperties(ignoreUnknown = true)
+        record Message(String role, String content) {}
+    }
+}</code></pre>
+<p data-ke-size="size16">이렇게 붙이면 리미터, 예산, 사용량 기록이 실제 HTTP 호출을 거쳐 돌아갑니다. 토큰 수도 Ollama가 돌려준 값으로 집계됩니다.</p>
+<p data-ke-size="size16"><b>함정:</b> 모델 이름이 업스트림마다 다릅니다. 요청에 <code>claude-haiku-5-5</code>가 들어오면 Ollama는 그런 모델이 없다고 실패합니다. 프로필별로 모델 이름을 매핑하는 표를 두거나, 로컬 프로필에서는 모델을 고정해야 합니다. 그리고 이 매핑이 있다는 사실 자체가 "로컬과 운영은 다른 모델"이라는 증거입니다.</p>
+<hr contenteditable="false" data-ke-type="horizontalRule" data-ke-style="style6" />
+<h2>5. 품질은 운영 모델 평가셋으로 본다</h2>
+<p data-ke-size="size16">품질은 운영에 쓸 모델로 따로 잽니다. 방법은 단순합니다. 질문과 기대 답을 20~50개 모아 평가셋을 만들고, 모델이나 프롬프트를 바꿀 때마다 같은 평가셋을 다시 돌려 이전 결과와 비교합니다.</p>
+<pre class="java" data-ke-language="java" data-ke-type="codeblock"><code>public record EvalCase(String id, String input, Predicate&lt;String&gt; check) {}
+
+public EvalReport run(LlmClient client, String model, String promptVersion,
+                      List&lt;EvalCase&gt; cases) {
+    int passed = 0, formatBroken = 0;
+    for (EvalCase c : cases) {
+        String answer = client.call(toRequest(model, promptVersion, c.input())).text();
+        if (!isValidJson(answer)) {
+            formatBroken++;
+            continue;
+        }
+        if (c.check().test(answer)) passed++;
+    }
+    return new EvalReport(model, promptVersion, cases.size(), passed, formatBroken);
+}</code></pre>
+<p data-ke-size="size16">점수를 두 개로 나눈 이유가 있습니다. 형식이 깨진 것과 내용이 틀린 것은 대책이 다릅니다. 형식 문제는 응답 스키마를 강제하는 옵션과 서버 쪽 검증, 재시도로 줄입니다. 내용 문제는 프롬프트나 모델을 바꿔야 합니다.</p>
+<p data-ke-size="size16">LLM 응답을 그대로 믿지 않는 습관도 같이 챙깁니다. 예전 팀 프로젝트에서 Gemini가 추천 후보 목록에 없던 프로젝트 id를 지어낸 적이 있습니다. DB에는 있는 id라 검증을 통과했고 그대로 추천으로 나갔습니다. 후보 id 집합으로 한 번 더 거르는 코드를 넣고 나서야 막혔습니다. 평가셋은 이런 실패를 배포 전에 잡는 그물입니다.</p>
+<hr contenteditable="false" data-ke-type="horizontalRule" data-ke-style="style6" />
+<h2>6. 동시성, 트랜잭션, 인덱스, 병목</h2>
+<h3>동시성: Ollama는 요청을 줄 세운다</h3>
+<p data-ke-size="size16">Ollama는 한 번에 처리하는 요청 수가 정해져 있고, 넘는 요청은 대기열에서 기다립니다. 동시 처리 수는 <code>OLLAMA_NUM_PARALLEL</code> 환경 변수로 바꿉니다. 늘리면 메모리를 그만큼 더 씁니다. 그래서 로컬에서 부하 테스트를 하면 지연이 게이트웨이가 아니라 Ollama 대기열에서 생깁니다. 리미터의 Race Condition 검증은 FakeLlmClient로 하고, Ollama로는 타임아웃과 재시도 동작만 봅니다.</p>
+<h3>트랜잭션: 외부 호출은 트랜잭션 밖에서</h3>
+<p data-ke-size="size16">평가 결과를 DB에 저장할 때, LLM 호출까지 하나의 <code>@Transactional</code>로 묶으면 호출이 끝날 때까지 커넥션을 붙잡습니다. 평가셋 50개를 한 트랜잭션으로 돌리다 마지막 건에서 저장이 실패하면 앞의 49건 결과까지 롤백됩니다. 호출은 트랜잭션 밖에서 하고, 결과 저장은 건별로 짧게 커밋합니다.</p>
+<h3>인덱스: 비교 조회 기준으로</h3>
+<p data-ke-size="size16">평가 결과는 "같은 케이스를 모델이나 프롬프트 버전별로 비교"하는 조회가 대부분입니다. <code>(case_id, model, prompt_version)</code> 복합 인덱스를 두면 케이스별 비교가 인덱스만으로 끝납니다. 버전별 전체 점수를 자주 보면 <code>(prompt_version, model)</code> 순서가 더 맞습니다. 쿼리를 먼저 정하고 인덱스 순서를 고릅니다.</p>
+<h3>병목: 평가셋 크기와 비용</h3>
+<p data-ke-size="size16">평가셋을 운영 모델로 돌리면 그만큼 과금됩니다. 프롬프트를 바꿀 때마다 수백 건을 돌리면 개발 비용이 운영 비용을 앞지를 수 있습니다. 평소에는 작은 핵심 세트만 돌리고, 배포 전에만 전체를 돌리는 식으로 나눕니다.</p>
+<hr contenteditable="false" data-ke-type="horizontalRule" data-ke-style="style6" />
+<h2>7. 체크리스트</h2>
+<blockquote data-ke-style="style3"><p data-ke-size="size16">☐ 로컬 모델로 검증한 항목이 배관(연결, 재시도, 집계)에 한정되는가</p><p data-ke-size="size16">☐ 업스트림을 설정 한 줄로 바꿀 수 있게 인터페이스로 분리했는가</p><p data-ke-size="size16">☐ 프로필별 모델 이름 매핑이 있는가</p><p data-ke-size="size16">☐ 운영 모델용 평가셋이 있고, 형식 실패와 내용 실패를 따로 세는가</p><p data-ke-size="size16">☐ LLM 응답을 서버에서 검증하고, 실패 시 재시도나 폴백이 있는가</p><p data-ke-size="size16">☐ LLM 호출이 DB 트랜잭션 밖에 있는가</p></blockquote>
+<hr contenteditable="false" data-ke-type="horizontalRule" data-ke-style="style6" />
+<h2>마치며</h2>
+<p data-ke-size="size16">"설정만 바꾸면 된다"는 말은 코드 기준으로는 맞습니다. 인터페이스를 잘 나누면 실제로 한 줄이면 바뀝니다. 하지만 결과 기준으로는 틀립니다. 모델을 바꾸는 건 부품 교체가 아니라 다른 사람에게 일을 맡기는 것에 가깝습니다. 로컬 모델은 배관을 싸게 검증하는 도구로 쓰고, 품질은 운영 모델과 평가셋으로 따로 봅니다.</p>
+<p data-ke-size="size16">다음에는 위 OllamaLlmClient를 실제로 붙여서, 같은 평가셋을 Gemma와 Claude에 돌렸을 때 JSON 형식 실패가 몇 건씩 나오는지 직접 재 볼 생각입니다.</p>
