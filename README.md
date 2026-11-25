@@ -1,4 +1,5 @@
 <div align="center">
+  <img width="160" height="160" alt="기록 노트 캐릭터" src="images/logo.png" />
   <h1>blog-project</h1>
   <p><strong>멀티유저 블로그 플랫폼 OwnLog(온로그)의 요구사항, 설계, 부하 측정 기록과 기술 블로그 글 원고를 모은 저장소입니다.</strong></p>
   <p>이 저장소에는 애플리케이션 코드가 없습니다. 기획·설계 문서, Spec Kit 산출물, 배포 부하 측정, 티스토리 글 HTML을 둡니다.<br/>
@@ -6,7 +7,7 @@
   <p>기록 기간 : 2026.10.01 ~ 2026.11.05 (요구사항 작성일과 부하 측정일 기준)</p>
 </div>
 
-## 📖 개요
+## 개요
 
 OwnLog는 누구나 가입해 `/@아이디` 블로그를 갖고, 마크다운으로 글을 쓰고, 댓글·좋아요·북마크·신고를 할 수 있는 블로그 서비스입니다. 이 저장소는 그 서비스를 만드는 과정의 문서와 기록을 담습니다.
 
@@ -15,7 +16,7 @@ OwnLog는 누구나 가입해 `/@아이디` 블로그를 갖고, 마크다운으
 - 운영 서버의 블루-그린 배포를 외부에서 측정한 기록이 있습니다.
 - 개발하며 정리한 기술 글 원고(티스토리 HTML) 6편이 있습니다.
 
-## ✨ 구성
+## 구성
 
 ### OwnLog 설계
 
@@ -54,7 +55,7 @@ OwnLog는 누구나 가입해 `/@아이디` 블로그를 갖고, 마크다운으
 | `2026-12-11-secret-rotation-hikari-tistory.html` | 설정 파일의 비밀값 분리와 Hikari 풀의 비밀번호 변경 |
 | `tistory-413-backup.html` | 소프트 삭제와 개인정보, 탈퇴 트랜잭션, 서버 응답 마스킹 |
 
-## 💻 Tech Stacks
+## Tech Stacks
 
 설계 문서(`specs/001-ownlog-mvp/plan.md`)에 정한 스택입니다.
 
@@ -66,7 +67,7 @@ OwnLog는 누구나 가입해 `/@아이디` 블로그를 갖고, 마크다운으
 | **Infrastructure** | ![Docker](https://img.shields.io/badge/Docker_Compose-2496ED?style=flat&logo=docker&logoColor=white) ![GitHub Actions](https://img.shields.io/badge/GitHub_Actions-2088FF?style=flat&logo=githubactions&logoColor=white) |
 | **작업 도구** | ![Spec Kit](https://img.shields.io/badge/Spec_Kit-000000?style=flat) ![Claude Code](https://img.shields.io/badge/Claude_Code-D97757?style=flat&logo=claude&logoColor=white) |
 
-## 🗂 디렉터리 구조
+## 디렉터리 구조
 
 ```
 요구사항.md               OwnLog 요구사항 명세서 (MVP)
@@ -84,7 +85,7 @@ claude_md.md              Claude Code 작업 지침
 2026-*-tistory.html, tistory-413-backup.html   티스토리 글 원고
 ```
 
-## 🚀 실행 방법
+## 실행 방법
 
 로컬 데이터베이스는 `docker-compose.yml`로 띄웁니다. 비밀번호는 `.env`에 `DB_PASSWORD`로 넣고 커밋하지 않습니다.
 
@@ -101,7 +102,7 @@ RATE=15 DURATION=600 OUT=loadtest/results/run1.csv bash loadtest/bg-probe.sh
 
 - `loadtest/measure-run.sh <회차 이름>`은 부하를 켠 채 배포 워크플로를 한 번 실행하고 결과를 모읍니다. GitHub CLI(`gh`)가 필요합니다.
 
-## 📋 문서
+## 문서
 
 - [요구사항](요구사항.md) · [공통 요구사항 초안](요구사항-공통.md) · [비교표](요구사항-비교표.md)
 - [ERD](docs/ERD.md) · [API 명세서](docs/API명세서.md)
